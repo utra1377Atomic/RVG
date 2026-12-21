@@ -3409,6 +3409,31 @@ a{color:inherit;text-decoration:none}
         <button class="pw-submit" onclick="changePw()"><i class="ti ti-shield-check"></i> ذخیره رمز جدید</button>
       </div>
     </div>
+    <div class="srv-panel" style="grid-column:1/-1">
+      <div class="srv-hero"><div class="srv-hero-icon"><i class="ti ti-sparkles"></i></div>
+      <div class="srv-hero-text"><div class="srv-hero-domain">امکانات BPB</div>
+      <div class="srv-hero-sub">Fragment · Routing · اشتراک Xray/sing-box/Clash · DoH · Chain Proxy · WARP · Aggregation</div></div></div>
+      <div style="display:grid;gap:10px;padding:14px 0">
+        <label>لینک Chain Proxy (vless/trojan/ss/socks5/http) — خالی = غیرفعال
+          <input id="bpb-chain" class="fi" style="width:100%;padding:9px 12px" placeholder="socks5://user:pass@host:1080"></label>
+        <label>لینک‌های اشتراک خارجی برای Aggregation (هر خط یک لینک)
+          <textarea id="bpb-agg" class="fi" style="width:100%;padding:9px 12px;min-height:60px"></textarea></label>
+        <label>DoH بالادستی
+          <input id="bpb-doh" class="fi" style="width:100%;padding:9px 12px"></label>
+        <div style="display:flex;gap:16px;flex-wrap:wrap">
+          <label><input type="checkbox" id="bpb-frag"> Fragment</label>
+          <label><input type="checkbox" id="bpb-ir"> دورزدن ایران</label>
+          <label><input type="checkbox" id="bpb-quic"> بستن QUIC</label>
+          <label><input type="checkbox" id="bpb-ads"> بستن تبلیغات</label>
+          <label><input type="checkbox" id="bpb-chain-srv"> Chain سمت سرور (socks/http)</label>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn" onclick="saveBpb()">ذخیره تنظیمات BPB</button>
+          <button class="btn" onclick="genWarp()">ساخت WARP / WARP-Pro</button>
+        </div>
+        <pre id="bpb-out" style="white-space:pre-wrap;word-break:break-all;font-size:12px"></pre>
+      </div>
+    </div>
   </div>
 </section>
 </main>
@@ -4768,12 +4793,34 @@ function dismissAnn(id){
 }
 async function loadLoggingSetting(){
   try{
-    const r=await authF('/api/settings/logging');
+    loadBpb();const r=await authF('/api/settings/logging');
     if(!r.ok)return;
     const d=await r.json();
     document.getElementById('disable-logging-tog')?.classList.toggle('on', !!d.disabled);
   }catch(e){}
 }
+
+async function loadBpb(){try{const r=await authF('/api/bpb/settings');const d=await r.json();const st=d.settings;
+ document.getElementById('bpb-chain').value=st.chain_proxy||'';
+ document.getElementById('bpb-agg').value=(st.aggregate_urls||[]).join('\n');
+ document.getElementById('bpb-doh').value=st.doh_upstream||'';
+ document.getElementById('bpb-frag').checked=!!st.fragment.enabled;
+ document.getElementById('bpb-ir').checked=!!st.routing.bypass_ir;
+ document.getElementById('bpb-quic').checked=!!st.routing.block_quic;
+ document.getElementById('bpb-ads').checked=!!st.routing.block_ads;
+ document.getElementById('bpb-chain-srv').checked=!!st.chain_server_side;
+ document.getElementById('bpb-out').textContent='DoH: '+d.doh_url+'\n'+Object.entries(d.sub_urls).map(([k,v])=>k+': '+v).join('\n');
+}catch(e){}}
+async function saveBpb(){const body={chain_proxy:document.getElementById('bpb-chain').value.trim(),
+ aggregate_urls:document.getElementById('bpb-agg').value.split('\n').map(x=>x.trim()).filter(Boolean),
+ doh_upstream:document.getElementById('bpb-doh').value.trim(),
+ chain_server_side:document.getElementById('bpb-chain-srv').checked,
+ fragment:{enabled:document.getElementById('bpb-frag').checked},
+ routing:{bypass_ir:document.getElementById('bpb-ir').checked,block_quic:document.getElementById('bpb-quic').checked,block_ads:document.getElementById('bpb-ads').checked}};
+ const r=await authF('/api/bpb/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ toast(r.ok?'تنظیمات BPB ذخیره شد':'خطا در ذخیره','ok');loadBpb();}
+async function genWarp(){const r=await authF('/api/bpb/warp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pro:true})});
+ const d=await r.json();document.getElementById('bpb-out').textContent=d.wg_config_pro||JSON.stringify(d);}
 async function toggleLoggingSetting(){
   const btn=document.getElementById('disable-logging-tog');
   const next = !btn.classList.contains('on');

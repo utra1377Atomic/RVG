@@ -52,6 +52,7 @@ import base64
 import botgeneratedomin
 import bottokentcpproxy
 import zeussocks5
+import bpb_features
 from protocol.mtproto import mtproto_native as mtproto
 from protocol.mtproto import webproxy as tgweb
 import ipaddress
@@ -307,6 +308,7 @@ async def load_state():
             if "password_hash" in data:
                 AUTH["password_hash"] = data["password_hash"]
             CONFIG["disable_logging"] = bool(data.get("disable_logging", True))
+            bpb_features.merge_settings(data.get("bpb_settings"))
             apply_logging_state()
             logger.info(
                 f"State loaded from {loaded_from}: {len(LINKS)} links, {len(SUBS)} subs, "
@@ -324,6 +326,7 @@ async def save_state():
             "nodes": dict(NODES),
             "password_hash": AUTH["password_hash"],
             "disable_logging": CONFIG.get("disable_logging", False),
+            "bpb_settings": bpb_features.SETTINGS,
             "saved_at": datetime.now().isoformat(),
         }
         wrote_to_redis = False
@@ -1142,7 +1145,7 @@ async def health():
 
 # ── Subscription (single link) ────────────────────────────────────────────────
 @app.get("/sub/{uuid}")
-async def subscription_single(uuid: str):
+async def subscription_single(uuid: str, request: Request):
     async with LINKS_LOCK:
         link = LINKS.get(uuid)
     if not link or not is_link_allowed(link):
@@ -1150,12 +1153,13 @@ async def subscription_single(uuid: str):
     host = get_host()
     proto = link.get("protocol", DEFAULT_PROTOCOL)
     vless = generate_share_link(uuid, host, remark=f"RVG-{link['label']}", protocol=proto)
-    content = base64.b64encode(vless.encode()).decode()
+    lines = [vless] + await _aggregated_lines()
+    content, media = bpb_features.render_subscription(lines, host, request.query_params.get("format"))
     headers = build_sub_headers(link["label"], link.get("used_bytes", 0), link.get("limit_bytes", 0), link.get("expires_at"))
-    return Response(content=content, media_type="text/plain", headers=headers)
+    return Response(content=content, media_type=media, headers=headers)
 
 @app.get("/sub-all")
-async def subscription_all(_=Depends(require_auth)):
+async def subscription_all(request: Request, _=Depends(require_auth)):
     host = get_host()
     async with LINKS_LOCK:
         allowed = [d for d in LINKS.values() if is_link_allowed(d)]
@@ -1168,9 +1172,10 @@ async def subscription_all(_=Depends(require_auth)):
         total_limit = sum(d.get("limit_bytes", 0) for d in allowed)
         expiries = [d["expires_at"] for d in allowed if d.get("expires_at")]
     nearest_exp = min(expiries) if expiries else None
-    content = base64.b64encode("\n".join(lines).encode()).decode()
+    lines = lines + await _aggregated_lines()
+    content, media = bpb_features.render_subscription(lines, host, request.query_params.get("format"))
     headers = build_sub_headers("RVG-All", total_used, total_limit, nearest_exp)
-    return Response(content=content, media_type="text/plain", headers=headers)
+    return Response(content=content, media_type=media, headers=headers)
 
 
 @app.get("/api/server/location")
@@ -1420,9 +1425,10 @@ async def sub_group_subscription(uuid_key: str, request: Request):
         lines.append(vl)
         total_used += int(fl.get("used_bytes") or 0)
     nearest_exp = min(expiries) if expiries else None
-    content = base64.b64encode("\n".join(lines).encode()).decode()
+    lines = lines + await _aggregated_lines()
+    content, media = bpb_features.render_subscription(lines, host, request.query_params.get("format"))
     headers = build_sub_headers(f"پنل: {sub['name']}", total_used, total_limit, nearest_exp)
-    return Response(content=content, media_type="text/plain", headers=headers)
+    return Response(content=content, media_type=media, headers=headers)
 
 # ── Auth endpoints ────────────────────────────────────────────────────────────
 @app.post("/api/login")
@@ -3262,6 +3268,75 @@ async def set_logging_setting(request: Request, _=Depends(require_auth)):
     await save_state()
     return {"ok": True, "disabled": disabled}
 
+
+
+# ── BPB-style features: fragment/routing/multi-format/DoH/chain/warp/aggregate ──
+async def _aggregated_lines():
+    urls = bpb_features.SETTINGS.get("aggregate_urls") or []
+    if not urls or http_client is None:
+        return []
+    return await bpb_features.fetch_aggregated(http_client, urls)
+
+@app.api_route("/dns-query", methods=["GET", "POST"])
+async def doh_proxy(request: Request):
+    upstream = bpb_features.SETTINGS.get("doh_upstream") or "https://cloudflare-dns.com/dns-query"
+    client = http_client or httpx.AsyncClient(timeout=10)
+    try:
+        if request.method == "POST":
+            body = await request.body()
+            r = await client.post(upstream, content=body, headers={
+                "Content-Type": request.headers.get("content-type", "application/dns-message"),
+                "Accept": "application/dns-message"})
+        else:
+            params = dict(request.query_params)
+            accept = request.headers.get("accept", "application/dns-message")
+            r = await client.get(upstream, params=params, headers={"Accept": accept})
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"DoH upstream error: {e}")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type", "application/dns-message"))
+
+@app.get("/api/bpb/settings")
+async def bpb_get_settings(_=Depends(require_auth)):
+    host = get_host()
+    return {"settings": bpb_features.SETTINGS, "doh_url": f"https://{host}/dns-query",
+            "formats": ["raw", "xray", "singbox", "clash"],
+            "sub_urls": {f: f"https://{host}/sub-all?format={f}" for f in ("raw", "xray", "singbox", "clash")}}
+
+@app.put("/api/bpb/settings")
+async def bpb_put_settings(request: Request, _=Depends(require_auth)):
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="invalid body")
+    body.pop("warp", None)
+    bpb_features.merge_settings(body)
+    await save_state()
+    log_activity("settings", "تنظیمات BPB (Fragment/Routing/Chain/DoH) به‌روز شد", "ok")
+    return {"ok": True, "settings": bpb_features.SETTINGS}
+
+@app.post("/api/bpb/warp")
+async def bpb_warp(request: Request, _=Depends(require_auth)):
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    pro = bool(body.get("pro"))
+    if body.get("regenerate") or not bpb_features.SETTINGS.get("warp"):
+        client = http_client or httpx.AsyncClient(timeout=20)
+        try:
+            bpb_features.SETTINGS["warp"] = await bpb_features.generate_warp(client, pro=pro)
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"WARP registration failed: {e}")
+        await save_state()
+    warp = bpb_features.SETTINGS["warp"]
+    return {"ok": True, "warp": warp, "wg_config": bpb_features.warp_wg_config(warp, pro=pro),
+            "wg_config_pro": bpb_features.warp_wg_config(warp, pro=True)}
+
+@app.get("/api/bpb/aggregate")
+async def bpb_aggregate(_=Depends(require_auth)):
+    lines = await _aggregated_lines()
+    return {"count": len(lines), "links": lines}
 
 # ── HTML Pages ───────────────────────────────────────────────────────────────
 from pages import LOGIN_HTML, DASHBOARD_HTML
