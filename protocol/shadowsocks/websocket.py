@@ -163,7 +163,7 @@ async def shadowsocks_ws_tunnel(ws: WebSocket):
         logger.info(f"➡️  [{conn_id}] SS → {address}:{port}")
 
         reader, writer = await asyncio.wait_for(
-            __import__("bpb_features").dial(address, port), timeout=10.0
+            asyncio.open_connection(address, port), timeout=10.0
         )
         _tune_socket(writer)
 
