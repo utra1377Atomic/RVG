@@ -74,7 +74,7 @@ async def websocket_tunnel(ws: WebSocket, uuid: str):
         logger.info(f"➡️  [{conn_id}] → {address}:{port}")
 
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(address, port),
+            __import__("bpb_features").dial(address, port),
             timeout=10.0
         )
         _tune_socket(writer)

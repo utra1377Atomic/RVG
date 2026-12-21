@@ -200,7 +200,7 @@ async def _open_tcp_from_header(first_chunk: bytes, is_trojan: bool = False):
 
     try:
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(address, port), timeout=TCP_CONNECT_TIMEOUT
+            __import__("bpb_features").dial(address, port), timeout=TCP_CONNECT_TIMEOUT
         )
     except asyncio.TimeoutError:
         logger.error(f"XHTTP TCP connect TIMEOUT -> {address}:{port} (>{TCP_CONNECT_TIMEOUT}s)")
