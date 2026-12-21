@@ -179,7 +179,7 @@ async def _open_tcp_from_trojan_header(first_chunk: bytes):
 
     try:
         reader, writer = await asyncio.wait_for(
-            __import__("bpb_features").dial(address, port), timeout=TROJAN_TCP_CONNECT_TIMEOUT
+            asyncio.open_connection(address, port), timeout=TROJAN_TCP_CONNECT_TIMEOUT
         )
     except asyncio.TimeoutError:
         logger.error(f"Trojan-XHTTP TCP connect TIMEOUT -> {address}:{port} (>{TROJAN_TCP_CONNECT_TIMEOUT}s)")
