@@ -130,7 +130,7 @@ async def trojan_ws_tunnel(ws: WebSocket):
         logger.info(f"➡️  [{conn_id}] Trojan → {address}:{port}")
 
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(address, port), timeout=10.0
+            __import__("bpb_features").dial(address, port), timeout=10.0
         )
         _tune_socket(writer)
 
